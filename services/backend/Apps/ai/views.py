@@ -97,6 +97,7 @@ class ChatRespondView(APIView):
 
     def post(self, request, *args, **kwargs):
         raw_payload = dict(request.data) if isinstance(request.data, dict) else {}
+        raw_payload.pop("session_uuid", None)
         if request.user and request.user.is_authenticated:
             if not raw_payload.get("user_ref") or raw_payload.get("user_ref") == "anonymous":
                 raw_payload["user_ref"] = f"user-{request.user.id}"

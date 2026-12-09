@@ -326,15 +326,56 @@ def refresh_journey_day(journey):
 
 
 def day_slots(journey, pace, abilities, day):
-    """(ability, content_day) pairs scheduled for the given journey day."""
+    """(ability, content_day) pairs scheduled for the given journey day.
+
+    Once a user picks top abilities to work on, keep those abilities in their
+    active daily slots across consecutive days until all content days for each
+    ability are completed, before advancing that slot to the next ability.
+    """
     if not abilities:
         return []
+
+    from django.db.models import Max
+    from Apps.learning.models import AbilityDayContent
+
+    ability_ids = [a.id for a in abilities]
+    max_days_map = {
+        row["ability_id"]: (row["max_day"] or 1)
+        for row in AbilityDayContent.objects.filter(ability_id__in=ability_ids)
+        .values("ability_id")
+        .annotate(max_day=Max("day_number"))
+    }
+    completed_prior_map = {
+        row["ability_id"]: (row["max_completed"] or 0)
+        for row in UserDailySession.objects.filter(
+            user=journey.user,
+            journey=journey,
+            status=UserDailySession.Status.COMPLETED,
+            day_number__lt=day,
+        )
+        .values("ability_id")
+        .annotate(max_completed=Max("content_day"))
+    }
+
     slots = []
+    for ability in abilities:
+        total_days = max(max_days_map.get(ability.id, 1), 1)
+        completed_days = completed_prior_map.get(ability.id, 0)
+        if completed_days < total_days:
+            slots.append((ability, completed_days + 1))
+            if len(slots) >= pace:
+                return slots
+
     for slot in range((day - 1) * pace, day * pace):
+        if len(slots) >= pace:
+            break
         ability = abilities[slot % len(abilities)]
-        content_day = slot // len(abilities) + 1
+        if any(a.id == ability.id for a, _ in slots):
+            continue
+        total_days = max(max_days_map.get(ability.id, 1), 1)
+        content_day = ((slot // len(abilities)) % total_days) + 1
         slots.append((ability, content_day))
-    return slots
+    return slots[:pace]
 
 
 @transaction.atomic

@@ -351,3 +351,57 @@ class OnboardingToJourneyFlowTests(APITestCase):
         self.assertIn(empathy.id, new_today_ids)
         self.assertNotIn(em_awareness.id, new_today_ids)
 
+    def test_day_slots_continue_picked_abilities_across_days(self):
+        from Apps.journey.models import GrowthPlan, JourneyType, UserJourney
+        from Apps.journey.services import build_today_sessions, day_slots
+        from Apps.learning.models import AbilityDayContent, UserDailySession
+        from Apps.profiles.models import UserProfile
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.create_user(
+            email="persist_test@example.com",
+            password=PASSWORD,
+            is_active=True,
+        )
+        first_ab = Ability.objects.get(name="Empathy")
+        second_ab = Ability.objects.get(name="Verbal Expression")
+        third_ab = Ability.objects.get(name="Planning")
+        medium_plan = GrowthPlan.objects.get(code="MEDIUM")
+        UserProfile.objects.update_or_create(
+            user=user,
+            defaults={
+                "growth_plan": medium_plan,
+                "ability_order": [first_ab.id, second_ab.id, third_ab.id],
+            },
+        )
+        journey = UserJourney.objects.create(
+            user=user,
+            journey_type=JourneyType.AI_RECOMMENDED,
+            status=UserJourney.Status.IN_PROGRESS,
+            start_date=timezone.localdate() - timedelta(days=1),
+            current_day=2,
+        )
+        for ab in (first_ab, second_ab):
+            AbilityDayContent.objects.get_or_create(
+                ability=ab,
+                day_number=2,
+                defaults={"title": f"{ab.name} Day 2", "estimated_minutes": 5},
+            )
+
+        # Complete day 1 of both picked abilities on journey day 1.
+        for ab in (first_ab, second_ab):
+            UserDailySession.objects.create(
+                user=user,
+                journey=journey,
+                ability=ab,
+                day_number=1,
+                content_day=1,
+                status=UserDailySession.Status.COMPLETED,
+            )
+
+        slots = day_slots(journey, 2, [first_ab, second_ab, third_ab], day=2)
+        self.assertEqual(slots, [(first_ab, 2), (second_ab, 2)])
+        today_sessions = build_today_sessions(user, journey)
+        self.assertEqual([s.ability_id for s in today_sessions], [first_ab.id, second_ab.id])
+        self.assertEqual([s.content_day for s in today_sessions], [2, 2])
+
